@@ -167,4 +167,12 @@ public class ConcurrencyEngineTest {
         seqSub[0].switchTo(completesSynchronously);
         assertEquals(15L, requestedFromLatest.get());
     }
+
+    @Test
+    public void testDisruptorRejectsMutationsAfterClose() {
+        ConcurrencyEngine engine = ConcurrencyEngine.create(EngineType.SMART_BATCHING_DISRUPTOR);
+        engine.close();
+        CompletableFuture<Long> future = engine.mutate(1L);
+        assertTrue("Expected closed engine to fail future immediately", future.isCompletedExceptionally());
+    }
 }

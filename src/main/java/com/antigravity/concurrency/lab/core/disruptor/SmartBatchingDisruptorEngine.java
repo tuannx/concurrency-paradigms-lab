@@ -65,8 +65,12 @@ public final class SmartBatchingDisruptorEngine extends PaddedFields implements 
 
     @Override
     public CompletableFuture<Long> mutate(long delta) {
-        metrics.recordSubmitted();
         final CompletableFuture<Long> future = new CompletableFuture<Long>();
+        if (!running) {
+            future.completeExceptionally(new IllegalStateException("Engine is closed"));
+            return future;
+        }
+        metrics.recordSubmitted();
 
         // 1. Claim next sequence in the ring buffer atomically
         final long claimSeq = CLAIM_UPDATER.getAndIncrement(this);
@@ -74,6 +78,10 @@ public final class SmartBatchingDisruptorEngine extends PaddedFields implements 
         // 2. Backpressure / wait if ring buffer is full
         final long wrapPoint = claimSeq - bufferCapacity;
         while (cursor < wrapPoint) {
+            if (!running) {
+                future.completeExceptionally(new IllegalStateException("Engine is closed"));
+                return future;
+            }
             LockSupport.parkNanos(100L); // backpressure yield
         }
 
@@ -134,11 +142,15 @@ public final class SmartBatchingDisruptorEngine extends PaddedFields implements 
                 SimulatedIo.execute(config.getSimulatedIoMicros());
             }
 
-            // Phase 3: Complete all futures in the batch
+            // Phase 3: Complete all futures in the batch and release references
             for (long seq = nextSeq; seq <= batchEndSeq; seq++) {
                 int idx = (int) (seq & localMask);
                 Slot slot = localRing[idx];
-                slot.future.complete(state);
+                CompletableFuture<Long> future = slot.future;
+                slot.future = null;
+                if (future != null) {
+                    future.complete(state);
+                }
             }
 
             metrics.recordBatchFlush(batchSize);
@@ -177,6 +189,9 @@ public final class SmartBatchingDisruptorEngine extends PaddedFields implements 
     }
 
     private static int findNextPowerOfTwo(int value) {
+        if (value <= 0) {
+            throw new IllegalArgumentException("bufferCapacity must be positive, got: " + value);
+        }
         int highestOne = Integer.highestOneBit(value);
         return highestOne == value ? value : highestOne << 1;
     }
